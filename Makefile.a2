@@ -1,0 +1,36 @@
+# Independently runnable A2 checkpoint: the parser rejects resource sections,
+# and no worker threads are started. Share the scheduling/memory code to avoid
+# maintaining a second implementation that can drift from the final baseline.
+CC = cc
+CFLAGS = -std=c11 -Wall -Wextra -Wpedantic -O2
+PYTHON = python3
+SOURCES = CreatAndSchedule.c memory.c input.c integrated.c resources.c
+HEADERS = hospital.h memory.h integrated.h resources.h
+
+.PHONY: all test test-ubsan compare clean
+all: hospital-a2
+
+hospital hospital-a2: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) -DA2_ONLY $(SOURCES) -pthread -o $@
+
+memory-tests: tests/test_memory.c memory.c memory.h hospital.h
+	$(CC) $(CFLAGS) -Werror -I. tests/test_memory.c memory.c -o $@
+
+test: hospital-a2 memory-tests
+	$(PYTHON) tests/test_assignment1.py --binary ./hospital-a2
+	$(PYTHON) tests/test_integrated.py --binary ./hospital-a2 --a2-only
+	./memory-tests
+
+hospital-ubsan: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) -DA2_ONLY -g -fsanitize=undefined -fno-sanitize-recover=all $(SOURCES) -pthread -o $@
+
+test-ubsan: hospital-ubsan
+	$(PYTHON) tests/test_assignment1.py --binary ./hospital-ubsan
+	$(PYTHON) tests/test_integrated.py --binary ./hospital-ubsan --a2-only
+
+compare: hospital-a2
+	$(PYTHON) tools/compare_integrated.py samples/a2/fragmentation.txt --binary ./hospital-a2
+
+clean:
+	$(RM) hospital hospital-a2 hospital-ubsan memory-tests
+	$(RM) -r hospital.dSYM hospital-a2.dSYM hospital-ubsan.dSYM

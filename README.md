@@ -1,303 +1,195 @@
-# Emergency Hospital Management - Assignment 1
+# Emergency Hospital Management: A1, A2, and Final Project
 
-A deterministic process-management simulation in C.
-Patients are processes, and two identical doctors are parallel execution slots.
-The program implements FCFS, non-preemptive Priority, and preemptive Priority.
+CS-3710 Operating Systems project in C. Patients are simulated processes, two
+doctors are parallel service units, six emergency-bed slots are the contiguous
+memory pool, and named hospital assets are synchronized shared resources.
 
 ## Team
 
-- Yesirat
+- Yesirat (Yesy01)
 - Parshwa Doshi
 - Sudyotman Sudershan
 
-The project is jointly developed and equally owned by all team members.
-
-## Assignment scope
-
-Assignment 1 covers patient arrival, scheduling, execution, completion,
-preemption, scheduling metrics, and comparison of all three required policies.
-Beds, nurses, medicines, equipment allocation, memory management,
-synchronization, and deadlock handling belong to later assignments.
-
 ## Build and run
 
-Requirements: a C11 compiler, POSIX interfaces (`getline` and `strdup`), and Make.
-Linux and macOS are supported. Python 3 is needed only for tests and comparisons;
-all Python tooling uses the standard library.
-
-Run these commands from the repository root:
+Requirements: a C11/POSIX compiler (Clang or GCC), pthreads, Make, and Python 3 for
+tests/comparisons/packaging. No third-party Python packages are required.
+Run from the repository root:
 
 ```sh
 make
-./hospital samples/hospital.txt FCFS
-./hospital samples/hospital.txt PRIORITY
+# Original A1 interface and output remain supported.
 ./hospital samples/hospital.txt PRIORITY_PREEMPTIVE
+# A2: seven-field input, scheduler, allocator, optional output file.
+./hospital-a2 samples/a2/hospital.txt PRIORITY_PREEMPTIVE BEST_FIT /tmp/a2-results.csv
+# Final: same interface, with resource actions and an optional separate trace.
+./hospital-final samples/final/contention.txt PRIORITY_PREEMPTIVE FIRST_FIT /tmp/final-results.csv --trace /tmp/hospital-trace.csv
+# Final accepts unchanged A2 input and adds zero resource waiting/check records.
+./hospital-final samples/a2/hospital.txt FCFS FIRST_FIT
+# Controlled unsafe pattern: two real threads, guaranteed bounded exit.
+./hospital-final --deadlock-demo
+# The corresponding reversed acquisition order makes progress in safe mode.
+./hospital-final samples/final/reversed_order.txt FCFS FIRST_FIT --trace /tmp/safe-resources.csv
 ```
 
-Without Make:
+Output can be omitted or `-` to use stdout. `--trace -` uses stderr. Diagnostics
+and trace messages never appear in the machine-readable result. Input, result,
+and trace paths must be distinct; existing input files are protected from
+accidental output overwrites, including hard-link aliases.
 
-```sh
-cc -std=c11 -Wall -Wextra -Wpedantic -O2 CreatAndSchedule.c -o hospital
-```
+The general `hospital` executable chooses A1 mode with two arguments, A2 mode
+when an allocator is supplied, and final mode when resource sections or `--final`
+are supplied. `hospital-final` always uses the final result format for extended
+inputs. `hospital-a2` rejects resource sections and final-only options, preserving
+an independently demonstrable A2 checkpoint. A2 never starts worker threads.
 
-The interface is `./hospital INPUT_FILE ALGORITHM`. The first argument is the
-input file path. The second is exactly `FCFS`, `PRIORITY`, or
-`PRIORITY_PREEMPTIVE`. An invalid invocation or input produces a diagnostic on
-stderr, a nonzero exit status, and no result rows on stdout.
+## Algorithms and lifecycle
 
-## Input
+All required Hospital schedulers are retained: FCFS, PRIORITY (non-preemptive),
+and PRIORITY_PREEMPTIVE. Lower numeric priority is more urgent; category labels
+are descriptive. Equal priority never preempts. Ready ordering is arrival/ID for
+FCFS and priority/arrival/ID for Priority. A preemption victim has the largest
+priority number, then later arrival, then larger lexicographic ID. Free doctor
+slots are filled in ascending slot order before preempting anyone.
 
-The first line contains the patient count N. The second contains a positive
-quantum Q, which is validated but unused for Hospital scheduling. The remaining
-N records have five comma-separated fields:
+All three contiguous allocators are selectable: FIRST_FIT, BEST_FIT, WORST_FIT.
+SPACE has exactly six slots; Hospital TABLE_REQ must be zero. Memory requests
+are admitted strictly by arrival time then ID: a blocked FIFO head cannot be
+bypassed. Memory remains allocated during ready waiting, preemption, and resource
+blocking; it is released only at completion. No compaction is performed.
 
-`ID,ARRIVAL,PRIORITY,SERVICE,CATEGORY`
+Patients follow NEW -> BLOCKED_MEMORY/READY -> RUNNING -> TERMINATED, with
+RUNNING -> READY on preemption and RUNNING -> BLOCKED_RESOURCE -> READY on an
+unavailable resource. Blocked patients perform no service. Only two patients can
+receive simulated service at a time.
 
-`samples/hospital.txt` is the Hospital example from the assignment specification:
+## Architecture and design choices
 
-```text
-5
-2
-P1,0,3,10,FEVER
-P2,1,2,8,FRACTURE
-P3,2,1,12,CRITICAL
-P4,3,3,5,MINOR
-P5,4,1,7,SEVERE
-```
-
-- N, Q, priority, and service must be positive integers; arrival can also be zero.
-- Each integer must fit in `int`: at most `INT_MAX`, which is 2147483647 on the
-  tested platform. Simulation timestamps use signed 64-bit integers.
-- IDs must be nonempty and unique. Categories must be nonempty and contain no
-  commas. IDs and categories cannot contain embedded carriage returns or NULs.
-- Surrounding whitespace is trimmed. Blank lines between records and after the
-  final record are ignored. CRLF files and a missing final newline are accepted.
-- Missing records, extra nonblank records, extra fields, numeric suffixes, and
-  overflowing integers are rejected. Quoted CSV fields are not supported.
-- Patient storage, ready-set storage, IDs, and categories are allocated
-  dynamically; there is no fixed 1000-patient or string-length limit.
-- Input records can be in any order. Scheduling uses the numeric priority, not
-  the descriptive category.
-
-## Process model and execution flow
-
-Each `Process` stores ID, arrival, priority, total service, category, state,
-assigned doctor, remaining service, first start, and completion time.
-
-```text
-NEW -> READY -> RUNNING -> TERMINATED
-                 |
-                 +------> READY (preemption)
-```
-
-1. `load_processes` validates input and initializes each patient as NEW, with
-   remaining service equal to the original service and start/completion unset.
-2. `simulate` admits all arrivals at the current timestamp into a `ReadySet`
-   containing pointers to the patient records.
-3. `schedule` fills vacant doctor slots or preempts eligible running patients.
-   `start_process` records only the first start; resuming does not reset it.
-4. The clock jumps to the earliest future arrival or running-patient completion.
-   Both running doctors advance by the same elapsed amount.
-5. Patients whose remaining time reaches zero become TERMINATED, record their
-   completion, and release their doctor. All completions at a timestamp are
-   processed before the next scheduling decision at that timestamp.
-6. The loop continues until every patient has completed. Only then does
-   `print_results` sort records by ID and produce results and metrics.
-
-### Decisions and assumptions
-
-- Simulated time is integer time; there are no real-time sleeps, actual patient
-  threads, or operating-system child processes.
-- A patient uses one doctor at a time. Doctors are identical; a resumed patient
-  may use a different doctor. The first vacant slot is assigned deterministically.
-- All simultaneous arrivals and completions are considered before scheduling.
-  There is no artificial ordering delay between events at the same timestamp.
-- Switching doctors and preemption have zero modeled overhead.
-- Idle periods jump directly to the next arrival. Service already received is
-  never lost when a patient is preempted.
-- Comparisons use lexicographic string order, so `P10` comes before `P2`.
-- The measurement interval begins at the first arrival and ends at the last
-  completion. It includes idle gaps within that interval, but excludes time
-  before the first arrival.
-- Arrays and scans keep the implementation readable: duplicate detection and
-  the simulation take O(N^2) time in the worst case; storage is O(N), plus strings.
-
-## Scheduling algorithms
-
-| CLI value | Selection order | Preemption |
-| --- | --- | --- |
-| FCFS | Earlier arrival, then smaller lexicographic ID | None |
-| PRIORITY | Smaller numeric priority, earlier arrival, smaller ID | None |
-| PRIORITY_PREEMPTIVE | Same ready-patient ordering as PRIORITY | Only for strictly higher priority |
-
-FCFS and PRIORITY allow a patient to finish once treatment starts. Preemptive
-Priority reconsiders scheduling on every arrival and completion. It always uses
-a free doctor before interrupting a running patient.
-
-If both doctors are busy, the best ready patient can replace a running patient
-with a strictly larger numeric priority. The victim is chosen by largest
-numeric priority, then later arrival, then larger lexicographic ID. Equal
-priority never triggers preemption. Interrupted patients return to READY with
-remaining service and first start preserved. Both doctors can be preempted at
-the same timestamp if two sufficiently urgent patients arrive.
-
-## Metrics and output
-
-For each patient, let A be arrival, S first start, C final completion, and B the
-original total service:
-
-| Metric | Definition |
+| File | Responsibility and rationale |
 | --- | --- |
-| Completion | C |
-| Turnaround | C - A |
-| Response | S - A |
-| Waiting | C - A - B, including every wait after preemption |
-| Average waiting / turnaround / response | Arithmetic mean across patients |
-| Throughput | N / (last completion - first arrival) |
-| Doctor utilization (%) | 100 * sum(B) / (2 * elapsed time) |
+| CreatAndSchedule.c | Original A1 parsing, scheduling, and output; existing selection helpers are reused by the integrated path. |
+| hospital.h | One patient record and shared interfaces; pointer-based queues avoid copies losing progress/ownership. |
+| input.c | Seven-field input, optional resource/action sections, validation, and acquisition-episode planning. Invalid or unbalanced actions fail before execution. |
+| memory.c / memory.h | Explicit six-slot occupancy map: contiguous holes, deterministic placement, natural coalescing, peak/fragmentation observations. |
+| integrated.c / integrated.h | Single coordinator for virtual time, FIFO memory admission, states, doctors, waiting-time accounting, and reporting. |
+| resources.c / resources.h | Two actual POSIX workers, mutex-protected resource ownership, condition-variable job batches, atomic bundle prevention, and bounded unsafe demo. |
 
-With zero switching overhead, total doctor busy time equals the sum of all
-original service times, including service received before preemption. Positive
-service and N >= 1 guarantee a positive observation interval.
+Comments beside the implementations explain why the structures, event ordering,
+blocking mechanism, and prevention policy were chosen and their trade-offs.
+The coordinator advances to arrivals, service completions, and work-relative
+resource actions. It does not sleep. Both workers enter a batch rendezvous
+before resource updates; thread IDs and WORKER_READY events expose real overlap.
+No resource-blocked patient occupies a worker indefinitely: releases enable a
+thread-safe retry event and the patient then returns to READY for rescheduling.
 
-Normal stdout is machine-readable CSV, with no explanatory prose or column
-header. Each completed patient has one row in lexicographic ID order, with:
+Normal runs use **atomic acquisition-episode reservations**. Before the first
+ACQUIRE in an episode, reserve the union of resources used until the process's
+logical held set next becomes empty. Grant all or none under one mutex. Execute
+the listed acquisitions/releases at their work offsets; keep reservations until
+the episode ends. This removes hold-and-wait even for opposite acquisition
+orders. It is conservative: a future resource, or an early logical release,
+can stay reserved longer than necessary. This trades utilization/fairness for a
+simple prevention guarantee. There is no claim of starvation-free resource locks.
+See the detailed reasoning in [design notes](docs/DESIGN_CHOICES.md).
 
-`PROCESS_ID,ARRIVAL,PRIORITY,SERVICE,START,COMPLETION,WAITING,TURNAROUND,RESPONSE`
+## Input and output contracts
 
-For `./hospital samples/hospital.txt FCFS`, the complete output is:
+- [A1 input, output, metrics, and comparisons](docs/ASSIGNMENT1.md)
+- [A2 full contract and measured nine-way comparison](docs/ASSIGNMENT2.md)
+- [Final contract, synchronization, safety, and deadlock demonstrations](docs/FINAL_PROJECT.md)
+- [Five-minute joint presentation and viva preparation](docs/JOINT_PRESENTATION.md)
 
-```text
-P1,0,3,10,0,10,0,10,0
-P2,1,2,8,1,9,0,8,0
-P3,2,1,12,9,21,7,19,7
-P4,3,3,5,10,15,7,12,7
-P5,4,1,7,15,22,11,18,11
-SUMMARY
-AVERAGE_WAITING,5.000000
-AVERAGE_TURNAROUND,13.400000
-AVERAGE_RESPONSE,5.000000
-THROUGHPUT,0.227272727272727
-UTILIZATION,95.454545
-```
+A2 process rows are `ID,ARRIVAL,PRIORITY,SERVICE,CATEGORY,SPACE_REQ,TABLE_REQ`,
+preceded by N and Q on separate lines. Final input optionally appends resource
+count/definitions and action count/rows. Use the exact Hospital inventory:
+XRAY, MRI, NURSE_1, NURSE_2, NURSE_3, ROOM_1, ROOM_2, each with capacity 1.
+An input may declare only the assets it uses.
 
-Summary averages and utilization use six decimal places. Throughput uses fifteen
-decimal places to preserve very small values without scientific notation.
+All process IDs must be nonempty and whitespace-free in A2/final. Counts,
+priorities, service, arrivals, requests, offsets, and units are validated;
+integers are bounded by INT_MAX (2147483647 on the tested platform). IDs and
+categories use dynamic storage; timestamps use 64-bit integers. Blank lines at
+the end, CRLF, and a missing final newline are accepted. Quoted CSV is unsupported.
+There is no simulated I/O blocking, compaction, switching overhead, or time
+quantum for Hospital. No medicine or blood-stock extension is implemented.
 
-## Actual algorithm comparison
+For each patient, waiting = completion - arrival - original service. It is split
+into memory wait, ready wait, and (in final mode) resource wait. Utilization uses
+the interval from first arrival to last completion and includes internal idle
+gaps. Memory utilization is time-weighted occupancy; external fragmentation is
+free slots minus the largest free run, with its maximum sampled after each
+allocation/release, even intermediate updates at one timestamp.
 
-Reproduce both tables with:
+## Measured A2 comparison
 
-```sh
-make compare
-```
+Generated by `python3 tools/compare_integrated.py samples/a2/fragmentation.txt`.
+Times are virtual units; utilization columns are percentages.
 
-The comparison script runs the compiled simulator for each policy. Average
-completion is the mean of absolute completion timestamps; last completion is
-the final finishing time. Times are simulation units, throughput is patients
-per time unit, and utilization is a percentage. Tables round presentation to
-three decimals, except throughput, which uses six.
+| Scheduler | Allocator | Avg wait | Avg response | Avg memory wait | Last completion | Doctor % | Memory % | Peak slots | Max fragmentation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FCFS | FIRST_FIT | 3.500 | 3.500 | 2.100 | 23 | 89.130 | 60.145 | 6 | 1 |
+| FCFS | BEST_FIT | 3.500 | 3.500 | 1.600 | 23 | 89.130 | 67.391 | 6 | 1 |
+| FCFS | WORST_FIT | 3.500 | 3.500 | 1.500 | 23 | 89.130 | 68.841 | 6 | 1 |
+| PRIORITY | FIRST_FIT | 3.700 | 3.700 | 2.100 | 23 | 89.130 | 60.870 | 6 | 2 |
+| PRIORITY | BEST_FIT | 3.700 | 3.700 | 1.600 | 23 | 89.130 | 68.116 | 6 | 1 |
+| PRIORITY | WORST_FIT | 3.200 | 3.200 | 0.800 | 23 | 89.130 | 66.667 | 6 | 1 |
+| PRIORITY_PREEMPTIVE | FIRST_FIT | 3.700 | 3.700 | 2.100 | 23 | 89.130 | 60.870 | 6 | 2 |
+| PRIORITY_PREEMPTIVE | BEST_FIT | 3.400 | 2.600 | 0.900 | 22 | 93.182 | 70.455 | 6 | 1 |
+| PRIORITY_PREEMPTIVE | WORST_FIT | 3.200 | 3.200 | 0.800 | 23 | 89.130 | 66.667 | 6 | 1 |
 
-### Specification Hospital sample
+This workload distinguishes all three allocation policies. With preemptive
+Priority, Best Fit reduces average memory wait from 2.1 to 0.9 and finishes at 22
+rather than First Fit's 23. Worst Fit has still lower memory wait (0.8) but does
+not finish earlier (23). FIFO admission, placement, and scheduling interact;
+smaller memory wait does not guarantee minimum completion time. These are
+measurements for this workload, not a universal ranking.
 
-| Algorithm | Avg waiting | Avg turnaround | Avg response | Avg completion | Last completion | Throughput | Utilization (%) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| FCFS | 5.000 | 13.400 | 5.000 | 15.400 | 22 | 0.227273 | 95.455 |
-| PRIORITY | 5.400 | 13.800 | 5.400 | 15.800 | 22 | 0.227273 | 95.455 |
-| PRIORITY_PREEMPTIVE | 6.400 | 14.800 | 2.600 | 16.800 | 22 | 0.227273 | 95.455 |
+For actual resource concurrency, `independent.txt` uses two different nurse
+copies: both patients finish at 4, with 100% doctor utilization and zero resource
+wait. `shared_nurse.txt` changes them to one shared nurse: one waits 4 units,
+last completion is 8, average waiting is 2, and doctor utilization is 50%.
+Which patient wins the real-worker race is intentionally unspecified.
 
-P3 first starts at time 9 under either non-preemptive policy, but at time 2 under
-preemptive Priority. P5 starts at 15 under FCFS, 10 under PRIORITY, and 4 under
-PRIORITY_PREEMPTIVE. Urgent patients respond sooner with preemption, while
-interrupted P1 and P2 wait longer. Consequently, average response improves but
-average waiting and turnaround increase. All three finish at time 22 and have
-the same throughput and utilization on this input.
-
-### Urgent burst behind long treatments
-
-`samples/urgent_burst.txt` begins with two long, low-priority treatments, followed
-by another long patient and three short, urgent patients.
-
-| Algorithm | Avg waiting | Avg turnaround | Avg response | Avg completion | Last completion | Throughput | Utilization (%) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| FCFS | 12.167 | 22.667 | 12.167 | 24.333 | 40 | 0.150000 | 78.750 |
-| PRIORITY | 12.000 | 22.500 | 12.000 | 24.167 | 41 | 0.146341 | 76.829 |
-| PRIORITY_PREEMPTIVE | 3.667 | 14.167 | 3.167 | 15.833 | 40 | 0.150000 | 78.750 |
-
-Preemptive Priority immediately serves P4, P5, and P6 at their arrival times
-instead of making them wait for a long treatment to finish. Here it reduces
-average waiting and response. Non-preemptive Priority delays the remaining
-long treatment until time 21, so its last completion is 41 instead of 40. A
-policy that improves average waiting can still reduce throughput and
-utilization by leaving a longer final tail on one doctor.
-
-### Fairness and starvation
-
-FCFS avoids overtaking among waiting patients, but long treatments can delay
-urgent arrivals. Both priority policies favor urgency and can repeatedly delay
-low-priority patients. Preemptive Priority can additionally interrupt a patient
-multiple times, making its waiting time larger than its response time.
-
-Every patient eventually completes for the supported finite input files. In a
-hypothetical unending stream of higher-priority arrivals, priority policies can
-starve low-priority patients. Aging could mitigate that, but is optional and is
-not implemented because it would change the required scheduling semantics.
-
-## Tests and validation
+## Tests
 
 ```sh
 make test
 make test-ubsan
+make compare
 ```
 
-The 21-test suite covers the specified sample for all policies, delayed first
-arrival, idle gaps, simultaneous arrivals/completions, lexicographic ties,
-equal priorities, each preemption-victim tie-break, repeated and simultaneous
-preemption, free doctors, numeric priority versus category, determinism,
-input-order independence, malformed input, CLI errors, long strings, more than
-1000 patients, and completion times exceeding 32-bit integers.
+Tests retain the original 21 A1 cases (120 randomized workloads across three
+schedulers), add 16 integrated cases (100 A2 workloads across nine combinations,
+resource ownership/wake-up/preemption/repeated-acquisition checks and 60 mixed
+bundle stress runs), and directly test memory placement/ties/coalescing in C.
+Resource-free final results must match A2 exactly apart from appended zero
+RESOURCE_WAIT and required CHECK rows. Trace checks reconstruct holders and
+resource-blocked durations. The bounded unsafe demo is repeatedly checked with
+an external test timeout as an additional guard.
 
-It also checks 120 reproducible randomized workloads under all three policies
-against an independent Python reference that advances one time unit at a time.
-The C implementation instead jumps between events. Output schema and summary
-metrics are checked on every successful case. Expected full output for the
-Hospital sample is stored in `samples/expected/`.
+Normal tests and UBSan checks pass on the development host. Clang static analysis
+reports no findings. AddressSanitizer hangs and ThreadSanitizer crashes even for
+an empty main on this host, so those runtimes are not claimed as passing. A
+combined AddressSanitizer/UBSan target remains available as `make test-sanitize`
+on supported hosts. Finite input files terminate; unbounded workloads and strict
+resource-lock fairness are outside this implementation's guarantees. The array
+scheduler/arrival scans favor readability, with O(N^2) baseline work plus actions.
+No GUI or automatic deadlock-recovery policy is included.
 
-Both `make test` and `make test-ubsan` passed all 21 tests during development.
-Clang static analysis also completed without findings. Optional combined
-AddressSanitizer/UndefinedBehaviorSanitizer checking is available with:
+## Separate submissions
 
 ```sh
-make test-sanitize
+make package
 ```
 
-AddressSanitizer execution remains unverified on the development host: its
-runtime stalled even for an empty C `main`, including when the simulator was
-run outside the workspace sandbox. The UBSan-only runtime completed normally.
+This creates `submissions/Assignment2_Hospital.zip` and
+`submissions/FinalProject_Hospital.zip`, each with its own top-level directory,
+source, Makefile, README, examples, tests, documentation, and SHA-256 manifest.
+The A2 archive uses the A2-only Makefile/parser and is independently runnable.
+The final archive retains A1/A2/final modes. Binaries, debug symbols, Git metadata,
+local A1.zip, and machine-specific artifacts are excluded. Extract and run `make`
+and `make test` inside either archive's top-level folder.
 
-## Limitations and optional features
-
-- Input integers are bounded by `INT_MAX`; allocations are limited by available
-  memory. The array-based implementation is intended for assignment-sized data.
-- Native Windows builds need a POSIX environment such as WSL.
-- No GUI, Gantt chart, aging, context-switch overhead, or additional scheduling
-  policies are implemented. These are optional for A1.
-- The comparison helper and regression suite supplement the required simulator;
-  neither is needed to run the compiled C program.
-- This is an educational scheduling model, not a clinical hospital system.
-
-## Submission and demonstration
-
-The specification lists the deadline as October 16, end of day. Submit the
-complete source, Makefile, README, and supporting documentation/samples/tests.
-Build executables locally; generated binaries and debug symbols are ignored.
-
-See [A1 completion checklist](docs/A1_CHECKLIST.md) and
-[demonstration and viva guide](docs/DEMO_VIVA.md). All three members should
-understand the complete implementation and attend the 10-15 minute session.
-
-To remove generated build artifacts:
-
-```sh
-make clean
-```
+One member submits the two separate ZIPs to the corresponding Classroom
+assignments. The specifications list November 21, 2026 EoD for both submissions,
+and November 23 for the joint five-minute presentation plus five-minute Q&A.

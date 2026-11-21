@@ -8,43 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define DOCTORS 2
-
-typedef enum {
-    NEW,
-    READY,
-    RUNNING,
-    TERMINATED
-} ProcessState;
-
-typedef enum {
-    FCFS,
-    PRIORITY,
-    PRIORITY_PREEMPTIVE
-} Algorithm;
-
-typedef struct {
-    char *id;
-    int arrival;
-    int priority;
-    int service;
-    char *category;
-
-    ProcessState state;
-    int doctor;              /* -1 if not assigned */
-    int64_t remaining;
-    int64_t start;           /* First start; -1 until scheduled. */
-    int64_t completion;
-} Process;
-
-typedef struct {
-    Process **items;
-    int count;
-} ReadySet;
-
-typedef struct {
-    Process *patient;
-} DoctorSlot;
+#include "hospital.h"
 
 /* ---------- 16.1: Process Creation and Arrival ---------- */
 
@@ -93,6 +57,7 @@ void free_processes(Process processes[], int n)
     for (int i = 0; i < n; i++) {
         free(processes[i].id);
         free(processes[i].category);
+        free(processes[i].actions);
     }
     free(processes);
 }
@@ -564,6 +529,17 @@ void print_results(Process processes[], int n)
 
 int main(int argc, char *argv[])
 {
+    if (argc == 2 && strcmp(argv[1], "--deadlock-demo") == 0) {
+#ifdef A2_ONLY
+        fprintf(stderr, "Deadlock demonstration is a final-project feature\n");
+        return EXIT_FAILURE;
+#else
+        return deadlock_demo();
+#endif
+    }
+    if (argc >= 4)
+        return integrated_main(argc, argv);
+
     if (argc != 3) {
         fprintf(stderr,
                 "Usage: %s INPUT_FILE FCFS|PRIORITY|PRIORITY_PREEMPTIVE\n",

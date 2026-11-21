@@ -1,35 +1,59 @@
 CC = cc
 CFLAGS = -std=c11 -Wall -Wextra -Wpedantic -O2
 PYTHON = python3
+SOURCES = CreatAndSchedule.c memory.c input.c integrated.c resources.c
+HEADERS = hospital.h memory.h resources.h integrated.h
+LDLIBS = -pthread
 
-.PHONY: all test test-ubsan test-sanitize compare clean
+.PHONY: all test test-a1 test-integrated test-ubsan test-sanitize compare clean package
 
-all: hospital
+all: hospital hospital-a2 hospital-final
 
-hospital: CreatAndSchedule.c
-	$(CC) $(CFLAGS) $< -o $@
+hospital: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) $(SOURCES) $(LDLIBS) -o $@
 
-test: hospital
+hospital-a2: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) -DA2_ONLY $(SOURCES) $(LDLIBS) -o $@
+
+hospital-final: $(SOURCES) $(HEADERS)
+	$(CC) $(CFLAGS) -DFINAL_DEFAULT $(SOURCES) $(LDLIBS) -o $@
+
+test: test-a1 test-integrated memory-tests
+	./memory-tests
+
+test-a1: hospital
 	$(PYTHON) tests/test_assignment1.py --binary ./hospital
 
-hospital-ubsan: CreatAndSchedule.c
-	$(CC) -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O1 \
-		-fsanitize=undefined -fno-sanitize-recover=all $< -o $@
+test-integrated: all
+	$(PYTHON) tests/test_integrated.py
 
-test-ubsan: hospital-ubsan
+memory-tests: tests/test_memory.c memory.c memory.h hospital.h
+	$(CC) $(CFLAGS) -Werror -I. tests/test_memory.c memory.c -o $@
+
+hospital-ubsan: $(SOURCES) $(HEADERS)
+	$(CC) -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O1 \
+		-fsanitize=undefined -fno-sanitize-recover=all $(SOURCES) $(LDLIBS) -o $@
+
+test-ubsan: hospital-ubsan all
 	$(PYTHON) tests/test_assignment1.py --binary ./hospital-ubsan
+	$(PYTHON) tests/test_integrated.py --binary ./hospital-ubsan
 
-hospital-sanitized: CreatAndSchedule.c
+hospital-sanitized: $(SOURCES) $(HEADERS)
 	$(CC) -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O1 \
-		-fsanitize=address,undefined -fno-omit-frame-pointer $< -o $@
+		-fsanitize=address,undefined -fno-omit-frame-pointer $(SOURCES) $(LDLIBS) -o $@
 
-test-sanitize: hospital-sanitized
+test-sanitize: hospital-sanitized all
 	$(PYTHON) tests/test_assignment1.py --binary ./hospital-sanitized --failfast
+	$(PYTHON) tests/test_integrated.py --binary ./hospital-sanitized --failfast
 
 compare: hospital
 	$(PYTHON) tools/compare_algorithms.py samples/hospital.txt
 	$(PYTHON) tools/compare_algorithms.py samples/urgent_burst.txt
+	$(PYTHON) tools/compare_integrated.py samples/a2/fragmentation.txt --binary ./hospital
+
+package:
+	$(PYTHON) tools/package_submissions.py
 
 clean:
-	$(RM) hospital hospital-ubsan hospital-sanitized
-	$(RM) -r hospital.dSYM hospital-ubsan.dSYM hospital-sanitized.dSYM
+	$(RM) hospital hospital-a2 hospital-final hospital-ubsan hospital-sanitized memory-tests
+	$(RM) -r hospital.dSYM hospital-a2.dSYM hospital-final.dSYM hospital-ubsan.dSYM hospital-sanitized.dSYM

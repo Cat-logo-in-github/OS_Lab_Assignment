@@ -1,4 +1,9 @@
 /hospital
+/hospital-a2
+/hospital-final
+/submissions/
+/memory-tests
+/hospital-tsan
 /hospital-ubsan
 /hospital-sanitized
 __pycache__/
