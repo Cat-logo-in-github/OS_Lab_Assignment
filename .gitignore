@@ -3,6 +3,7 @@
 /hospital-final
 /submissions/
 /memory-tests
+/lock-benchmark
 /hospital-tsan
 /hospital-ubsan
 /hospital-sanitized

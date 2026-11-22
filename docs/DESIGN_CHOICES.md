@@ -87,7 +87,9 @@ no fairness or starvation guarantee is claimed for an unending input stream.
 This policy was chosen over rejecting inverted resource order or implementing
 complex rollback, so valid opposite-order input still completes. It is active
 by default and cannot be disabled in normal graded runs. Recovery is optional
-and is not implemented as a separate normal-run mechanism.
+and is now available behind `--experimental --recovery`; default graded runs
+retain prevention. See [EXPERIMENTS.md](EXPERIMENTS.md) for rollback/restore
+invariants, FIFO resource reservation, and other optional tradeoffs.
 
 ## Bounded unsafe demonstration
 

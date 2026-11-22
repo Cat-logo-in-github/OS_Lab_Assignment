@@ -176,9 +176,11 @@ inside the checkpoint archive use `make test-ubsan`.
 
 The implementation uses readable arrays/scans, not a heap-based large-scale
 simulator. The baseline is O(N^2) with O(N) patient storage plus strings. This
-checkpoint has no GUI, compaction, alternative admission policy, worker
-concurrency, or deadlock subsystem enabled. Those optional choices do not alter
-the required baseline. Native Windows needs a POSIX environment such as WSL.
+checkpoint has no worker concurrency or deadlock subsystem enabled. Explicit
+`--experimental` options add memory capacity, compaction, Next/Random Fit,
+bounded bypass admission, and aging; see [EXPERIMENTS.md](docs/EXPERIMENTS.md)
+in the checkpoint archive, or [the repository copy](EXPERIMENTS.md). The local
+dashboard is included only in the final ZIP. Defaults preserve the baseline. Native Windows needs a POSIX environment such as WSL.
 
 ## Submission and presentation
 

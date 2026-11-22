@@ -5,7 +5,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ["CreatAndSchedule.c", "hospital.h", "memory.c", "memory.h", "input.c",
-        "integrated.c", "integrated.h", "resources.c", "resources.h", ".gitignore"]
+        "integrated.c", "integrated.h", "resources.c", "resources.h", "experiments.c", ".gitignore"]
 
 
 def create(checkpoint):
@@ -14,9 +14,11 @@ def create(checkpoint):
     entries["Makefile"] = (ROOT/("Makefile.a2" if a2 else "Makefile")).read_bytes()
     entries["Makefile.a2"] = (ROOT/"Makefile.a2").read_bytes()
     entries["README.md"] = (ROOT/("docs/ASSIGNMENT2.md" if a2 else "README.md")).read_bytes()
-    for folder in ["samples", "tests", "tools", "docs"]:
+    for folder in ["samples", "tests", "tools", "docs", "dashboard"]:
+        if a2 and folder == "dashboard":
+            continue
         for path in sorted((ROOT/folder).rglob("*")):
-            if not path.is_file() or path.suffix not in {".txt", ".csv", ".py", ".c", ".md"}:
+            if not path.is_file() or path.suffix not in {".txt", ".csv", ".py", ".c", ".md", ".html", ".css", ".js"}:
                 continue
             name = path.relative_to(ROOT).as_posix()
             if a2 and (name.startswith("samples/final/") or

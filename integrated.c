@@ -19,7 +19,7 @@ static int action_due(const Process *p)
         p->actions[p->action_next].offset == p->service - p->remaining;
 }
 
-static int apply_batch(WorkerPool *workers, Process **jobs, int count,
+static int apply_batch(Workload *workload, WorkerPool *workers, Process **jobs, int count,
                         DoctorSlot doctors[DOCTORS], ReadySet *ready, int64_t time)
 {
     workers_batch(workers, jobs, count, time);
@@ -36,7 +36,7 @@ static int apply_batch(WorkerPool *workers, Process **jobs, int count,
             p->blocked_since = time;
         } else if (workers->results[i] == 0 && p->state == BLOCKED_RESOURCE) {
             p->resource_wait += time - p->blocked_since;
-            p->state = READY;
+            experiment_ready(workload,p,time);
             ready->items[ready->count++] = p;
             resource_trace(workers->system, time, p, "UNBLOCK", "-");
         }
@@ -81,7 +81,7 @@ int run_integrated(Workload *workload, Algorithm scheduler, Allocator allocator,
         for (int d = 0; d < DOCTORS; d++)
             if (doctors[d].patient != NULL && action_due(doctors[d].patient))
                 jobs[count++] = doctors[d].patient;
-        if (count != 0 && !apply_batch(&workers, jobs, count, doctors, &ready, time))
+        if (count != 0 && !apply_batch(workload,&workers, jobs, count, doctors, &ready, time))
             goto cleanup;
 
         for (int i = 0; i < n; i++) {
@@ -103,19 +103,49 @@ int run_integrated(Workload *workload, Algorithm scheduler, Allocator allocator,
             arrival_order[arrived]->state = BLOCKED_MEMORY;
             arrived++;
         }
-        while (head < arrived) {
-            Process *p = arrival_order[head];
-            /* Deliberately do not scan smaller later requests: that would
-             * improve packing but violate the required head-of-line policy. */
-            if (!memory_allocate(memory, p, allocator))
-                break; /* Strict FIFO: a smaller later request may not bypass. */
+        for (;;) {
+            while (head < arrived && arrival_order[head]->mem_admit >= 0) head++;
+            if (head == arrived) break;
+            Process *front = arrival_order[head];
+            if (workload->experiment.compact &&
+                memory_capacity(memory)-memory->occupied >= front->space_req &&
+                memory_location(memory,front->space_req,FIRST_FIT) < 0) {
+                memory_compact(memory);
+                resource_trace(&workload->shared,time,front,"COMPACT","SPACE");
+                experiment_snapshot(workload,memory,doctors,time);
+            }
+            int chosen = head;
+            if (workload->experiment.admission != ADMIT_FIFO) {
+                chosen = -1;
+                for (int i = head; i < arrived; i++) {
+                    Process *candidate = arrival_order[i];
+                    if (candidate->mem_admit >= 0) continue;
+                    if (memory_location(memory,candidate->space_req,FIRST_FIT) >= 0 &&
+                        (chosen == -1 ||
+                         (workload->experiment.admission == ADMIT_PRIORITY &&
+                          candidate->priority < arrival_order[chosen]->priority)))
+                        chosen = i;
+                    /* A protected older request is a barrier, even if a later
+                     * small request fits. This bounds overtaking, not CPU time. */
+                    if (workload->experiment.max_bypass &&
+                        candidate->memory_bypasses >= workload->experiment.max_bypass)
+                        break;
+                    if (chosen >= 0 && workload->experiment.admission == ADMIT_BYPASS)
+                        break;
+                }
+            }
+            if (chosen < 0) break;
+            Process *p = arrival_order[chosen];
+            if (!memory_allocate(memory,p,allocator)) break;
+            for (int i = head; i < chosen; i++)
+                if (arrival_order[i]->mem_admit < 0)
+                    arrival_order[i]->memory_bypasses++;
             p->mem_admit = time;
-            p->state = READY;
+            experiment_ready(workload,p,time);
             ready.items[ready.count++] = p;
             char location[32];
-            snprintf(location, sizeof(location), "SPACE@%d+%d", p->space_start, p->space_req);
-            resource_trace(&workload->shared, time, p, "MEM_ADMIT", location);
-            head++;
+            snprintf(location,sizeof(location),"SPACE@%d+%d",p->space_start,p->space_req);
+            resource_trace(&workload->shared,time,p,"MEM_ADMIT",location);
         }
 
         if (concurrent) {
@@ -129,14 +159,24 @@ int run_integrated(Workload *workload, Algorithm scheduler, Allocator allocator,
                         p->blocked_generation < workload->shared.generation)
                         jobs[count++] = p;
                 }
-                if (count != 0 && !apply_batch(&workers, jobs, count, doctors, &ready, time))
+                if (count != 0 && !apply_batch(workload,&workers, jobs, count, doctors, &ready, time))
                     goto cleanup;
             } while (count != 0);
         }
 
         /* Reuse A1 selection/preemption rather than introducing a second
          * scheduler. Memory admission is the gate into its existing ready set. */
-        schedule(&ready, doctors, scheduler, time);
+        if (workload->shared.recovery) {
+            experiment_snapshot(workload,memory,doctors,time);
+            int recovered = resources_recover_cycle(&workload->shared,workload->patients,n,time);
+            if (recovered < 0) goto cleanup;
+            if (recovered) {
+                experiment_snapshot(workload,memory,doctors,time);
+                continue;
+            }
+        }
+        experiment_schedule(workload,&ready,doctors,scheduler,time);
+        experiment_snapshot(workload,memory,doctors,time);
         if (completed == n)
             break;
         int immediate = 0;
@@ -152,6 +192,8 @@ int run_integrated(Workload *workload, Algorithm scheduler, Allocator allocator,
          * A preemption or resource wait therefore postpones an offset naturally.
          * Jumping to the next arrival/action/completion avoids per-tick polling. */
         int64_t next = arrived < n ? arrival_order[arrived]->arrival : INT64_MAX;
+        int64_t aging = experiment_next_aging(workload,time);
+        if (aging < next) next = aging;
         for (int d = 0; d < DOCTORS; d++) {
             Process *p = doctors[d].patient;
             if (p == NULL)
@@ -228,8 +270,8 @@ void report_integrated(FILE *output, const Workload *workload,
     fprintf(output, "SUMMARY,AVERAGE_MEMORY_WAIT,%.6Lf\n", memory_wait / workload->count);
     fprintf(output, "SUMMARY,COMPLETED_COUNT,%d\n", workload->count);
     fprintf(output, "SUMMARY,BLOCKED_FOR_MEMORY_COUNT,%d\n", blocked);
-    fprintf(output, "POOL,SPACE,6,%d,%.6Lf,%d\n", memory->peak,
-            100 * memory->occupied_time / (SPACE_CAPACITY * elapsed), memory->max_fragmentation);
+    fprintf(output, "POOL,SPACE,%d,%d,%.6Lf,%d\n", memory_capacity(memory),memory->peak,
+            100 * memory->occupied_time / (memory_capacity(memory) * elapsed), memory->max_fragmentation);
     if (final_mode) {
         /* Resource IDs are independent of their internal declaration indices. */
         for (int r = 0; r < workload->shared.count; r++) {
@@ -264,89 +306,132 @@ int integrated_main(int argc, char *argv[])
 {
     Algorithm scheduler;
     Allocator allocator;
-    if (strcmp(argv[2], "FCFS") == 0)
-        scheduler = FCFS;
-    else if (strcmp(argv[2], "PRIORITY") == 0)
-        scheduler = PRIORITY;
-    else if (strcmp(argv[2], "PRIORITY_PREEMPTIVE") == 0)
-        scheduler = PRIORITY_PREEMPTIVE;
-    else {
-        fprintf(stderr, "Unknown Hospital scheduler\n");
-        return EXIT_FAILURE;
-    }
-    if (strcmp(argv[3], "FIRST_FIT") == 0)
-        allocator = FIRST_FIT;
-    else if (strcmp(argv[3], "BEST_FIT") == 0)
-        allocator = BEST_FIT;
-    else if (strcmp(argv[3], "WORST_FIT") == 0)
-        allocator = WORST_FIT;
-    else {
-        fprintf(stderr, "Unknown allocator: use FIRST_FIT, BEST_FIT, or WORST_FIT\n");
-        return EXIT_FAILURE;
-    }
-    const char *destination = NULL, *trace_path = NULL;
-    int final_mode = 0;
+    if (strcmp(argv[2],"FCFS") == 0) scheduler = FCFS;
+    else if (strcmp(argv[2],"PRIORITY") == 0) scheduler = PRIORITY;
+    else if (strcmp(argv[2],"PRIORITY_PREEMPTIVE") == 0) scheduler = PRIORITY_PREEMPTIVE;
+    else { fprintf(stderr,"Unknown Hospital scheduler\n"); return EXIT_FAILURE; }
+    if (strcmp(argv[3],"FIRST_FIT") == 0) allocator = FIRST_FIT;
+    else if (strcmp(argv[3],"BEST_FIT") == 0) allocator = BEST_FIT;
+    else if (strcmp(argv[3],"WORST_FIT") == 0) allocator = WORST_FIT;
+    else if (strcmp(argv[3],"NEXT_FIT") == 0) allocator = NEXT_FIT;
+    else if (strcmp(argv[3],"RANDOM_FIT") == 0) allocator = RANDOM_FIT;
+    else { fprintf(stderr,"Unknown allocator\n"); return EXIT_FAILURE; }
+    Workload workload = {0};
+    const char *destination = NULL, *trace_path = NULL, *snap_path = NULL, *stats_path = NULL;
+    int semantic_options = allocator > WORST_FIT, final_mode = 0;
 #ifdef FINAL_DEFAULT
     final_mode = 1;
 #endif
     for (int i = 4; i < argc; i++) {
-        if (strcmp(argv[i], "--final") == 0)
-            final_mode = 1;
-        else if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc && trace_path == NULL &&
-                 (argv[i + 1][0] != '-' || strcmp(argv[i + 1], "-") == 0))
-            trace_path = argv[++i];
-        else if (destination == NULL && (argv[i][0] != '-' || strcmp(argv[i], "-") == 0))
-            destination = argv[i];
-        else {
-            fprintf(stderr, "Usage: %s INPUT SCHEDULER ALLOCATOR [OUTPUT|-] [--final] [--trace FILE|-]\n", argv[0]);
-            return EXIT_FAILURE;
-        }
+        const char *arg = argv[i];
+        if (strcmp(arg,"--final") == 0) final_mode = 1;
+        else if (strcmp(arg,"--experimental") == 0) workload.experiment.enabled = 1;
+        else if (strcmp(arg,"--compact") == 0) {
+            workload.experiment.compact = 1; semantic_options = 1;
+        } else if (strcmp(arg,"--recovery") == 0) {
+            workload.shared.recovery = 1; semantic_options = 1;
+        } else if ((strcmp(arg,"--capacity") == 0 || strcmp(arg,"--aging") == 0 ||
+                    strcmp(arg,"--max-bypass") == 0 || strcmp(arg,"--seed") == 0) && i+1 < argc) {
+            int value;
+            if (!parse_integer(argv[++i],1,&value)) goto usage;
+            if (strcmp(arg,"--capacity") == 0) {
+                if (value > MAX_SPACE_CAPACITY) goto usage;
+                workload.experiment.capacity = value;
+            } else if (strcmp(arg,"--aging") == 0) workload.experiment.aging = value;
+            else if (strcmp(arg,"--max-bypass") == 0) workload.experiment.max_bypass = value;
+            else workload.experiment.seed = (uint64_t)value;
+            semantic_options = 1;
+        } else if (strcmp(arg,"--admission") == 0 && i+1 < argc) {
+            const char *policy = argv[++i];
+            if (strcmp(policy,"fifo") == 0) workload.experiment.admission = ADMIT_FIFO;
+            else if (strcmp(policy,"bypass") == 0) workload.experiment.admission = ADMIT_BYPASS;
+            else if (strcmp(policy,"priority") == 0) workload.experiment.admission = ADMIT_PRIORITY;
+            else goto usage;
+            semantic_options = 1;
+        } else if (strcmp(arg,"--resource-fairness") == 0 && i+1 < argc) {
+            const char *policy = argv[++i];
+            if (strcmp(policy,"fifo") == 0) workload.shared.fifo = 1;
+            else if (strcmp(policy,"none") != 0) goto usage;
+            semantic_options = 1;
+        } else if ((strcmp(arg,"--trace") == 0 || strcmp(arg,"--snapshots") == 0 ||
+                    strcmp(arg,"--stats") == 0) && i+1 < argc &&
+                   (argv[i+1][0] != '-' || strcmp(argv[i+1],"-") == 0)) {
+            const char *path = argv[++i];
+            if (strcmp(arg,"--trace") == 0 && trace_path == NULL) trace_path = path;
+            else if (strcmp(arg,"--snapshots") == 0 && snap_path == NULL && strcmp(path,"-") != 0) snap_path = path;
+            else if (strcmp(arg,"--stats") == 0 && stats_path == NULL && strcmp(path,"-") != 0) stats_path = path;
+            else goto usage;
+        } else if (destination == NULL && (arg[0] != '-' || strcmp(arg,"-") == 0)) destination = arg;
+        else goto usage;
+    }
+    if (semantic_options && !workload.experiment.enabled) {
+        fprintf(stderr,"Policy changes require explicit --experimental mode\n");
+        return EXIT_FAILURE;
+    }
+    if ((workload.experiment.aging && scheduler == FCFS) ||
+        (workload.experiment.max_bypass && workload.experiment.admission == ADMIT_FIFO) ||
+        (workload.shared.recovery && workload.shared.fifo)) {
+        fprintf(stderr,"Aging needs Priority; max-bypass needs non-FIFO admission; recovery and FIFO reservations are alternative policies\n");
+        return EXIT_FAILURE;
     }
 #ifdef A2_ONLY
-    if (final_mode) {
-        fprintf(stderr, "Use hospital-final for final-project output\n");
+    if (final_mode || workload.shared.recovery || workload.shared.fifo) {
+        fprintf(stderr,"Resource policies and final output require hospital-final\n");
         return EXIT_FAILURE;
     }
 #endif
-    if (same_file(argv[1], destination) || same_file(argv[1], trace_path) ||
-        same_file(destination, trace_path)) {
-        fprintf(stderr, "Input, output, and trace must be distinct files\n");
-        return EXIT_FAILURE;
-    }
-    Workload workload = {0};
-    if (!load_workload(argv[1], &workload))
-        return EXIT_FAILURE;
+    const char *paths[] = {argv[1],destination,trace_path,snap_path,stats_path};
+    for (int i = 0; i < 5; i++)
+        for (int j = i+1; j < 5; j++)
+            if (same_file(paths[i],paths[j])) {
+                fprintf(stderr,"Input and output/trace/snapshot/stats files must be distinct\n");
+                return EXIT_FAILURE;
+            }
+    if (!load_workload(argv[1],&workload)) return EXIT_FAILURE;
     final_mode |= workload.has_resource_section;
     if (trace_path != NULL) {
-        workload.shared.trace = strcmp(trace_path, "-") == 0 ? stderr : fopen(trace_path, "w");
-        if (workload.shared.trace == NULL) {
-            perror("Could not open trace output");
-            free_processes(workload.patients, workload.count);
-            return EXIT_FAILURE;
+        workload.shared.trace = strcmp(trace_path,"-") == 0 ? stderr : fopen(trace_path,"w");
+        if (workload.shared.trace == NULL) { perror("Could not open trace"); goto failed_input; }
+    }
+    if (snap_path != NULL) {
+        workload.experiment.snapshots = fopen(snap_path,"w");
+        if (workload.experiment.snapshots == NULL) {
+            perror("Could not open snapshots");
+            if (workload.shared.trace && workload.shared.trace != stderr) fclose(workload.shared.trace);
+            goto failed_input;
         }
     }
-    MemoryPool memory = {0};
-    int success = run_integrated(&workload, scheduler, allocator, &memory);
-    if (workload.shared.trace != NULL && workload.shared.trace != stderr &&
-        fclose(workload.shared.trace) != 0) {
-        perror("Could not close resource trace");
-        success = 0;
+    MemoryPool memory = {.capacity = workload.experiment.capacity,
+                         .random_state = workload.experiment.seed};
+    int success = run_integrated(&workload,scheduler,allocator,&memory);
+    if (workload.shared.trace && workload.shared.trace != stderr && fclose(workload.shared.trace) != 0) success = 0;
+    if (workload.experiment.snapshots && fclose(workload.experiment.snapshots) != 0) success = 0;
+    if (success && stats_path != NULL) {
+        FILE *stats = fopen(stats_path,"w");
+        if (stats == NULL) { perror("Could not open stats"); success = 0; }
+        else {
+            experiment_stats(stats,&workload,&memory);
+            int write_failed = ferror(stats);
+            if (fclose(stats) != 0 || write_failed) success = 0;
+        }
     }
     if (success) {
-        int owns_output = destination != NULL && strcmp(destination, "-") != 0;
-        FILE *output = owns_output ? fopen(destination, "w") : stdout;
-        if (output == NULL) {
-            perror("Could not open result output");
-            success = 0;
-        } else {
-            report_integrated(output, &workload, &memory, final_mode);
+        int owns_output = destination != NULL && strcmp(destination,"-") != 0;
+        FILE *output = owns_output ? fopen(destination,"w") : stdout;
+        if (output == NULL) { perror("Could not open output"); success = 0; }
+        else {
+            report_integrated(output,&workload,&memory,final_mode);
             success = fflush(output) == 0 && !ferror(output);
-            if (owns_output && fclose(output) != 0)
-                success = 0;
-            if (!success)
-                fprintf(stderr, "Could not write complete results\n");
+            if (owns_output && fclose(output) != 0) success = 0;
+            if (!success) fprintf(stderr,"Could not write complete results\n");
         }
     }
-    free_processes(workload.patients, workload.count);
+    free_processes(workload.patients,workload.count);
     return success ? EXIT_SUCCESS : EXIT_FAILURE;
+failed_input:
+    free_processes(workload.patients,workload.count);
+    return EXIT_FAILURE;
+usage:
+    fprintf(stderr,"Usage: %s INPUT SCHEDULER ALLOCATOR [OUTPUT|-] [--final] [--trace FILE|-] [--snapshots FILE] [--stats FILE] [--experimental --capacity N --compact --admission fifo|bypass|priority --max-bypass N --aging N --seed N --resource-fairness none|fifo --recovery]\n",argv[0]);
+    return EXIT_FAILURE;
 }

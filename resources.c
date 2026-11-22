@@ -32,78 +32,207 @@ void resource_trace(ResourceSystem *system, int64_t time, const Process *patient
                 time, (unsigned long)pthread_self(), patient->id, event, resource);
 }
 
-/* Reserve an entire acquisition episode before granting its first acquire.
- * The parser computes its resource union up to the next empty logical held set.
- * Reservations survive early logical releases until that episode ends. Thus a
- * process never waits for another resource while holding a partial bundle.
- * This accepts reversed input orders without rejecting otherwise valid jobs.
- * Trade-off: a reserved-but-not-yet-used or early-released resource is withheld
- * until the episode ends. Conservative reservation sacrifices utilization to
- * remove hold-and-wait; it is not an optimal-throughput or FIFO-fair lock. */
+/* Resource metadata stays under one mutex in every policy. Experiments may
+ * change admission/prevention, never the atomic check-and-assign invariant. */
+static int blocked(ResourceSystem *s, Process *p, unsigned mask, int resource, int64_t time)
+{
+    p->waiting_mask = mask;
+    p->blocked_generation = s->generation;
+    s->resources[resource].wait_events++;
+    resource_trace(s,time,p,"BLOCK",s->resources[resource].id);
+    return 1;
+}
+
+static int conflict(ResourceSystem *s, Process *p, unsigned mask)
+{
+    for (int r = 0; r < s->count; r++)
+        if ((mask & (1u << r)) && s->resources[r].owner != NULL &&
+            s->resources[r].owner != p)
+            return r;
+    return -1;
+}
+
+static void reserve(ResourceSystem *s, Process *p, unsigned mask, int64_t time)
+{
+    p->reserved |= mask;
+    for (int r = 0; r < s->count; r++) {
+        if (!(mask & (1u << r))) continue;
+        s->resources[r].owner = p;
+        s->resources[r].max_holders = 1;
+        resource_trace(s,time,p,"RESERVE",s->resources[r].id);
+    }
+}
+
+static void unreserve(ResourceSystem *s, Process *p, unsigned mask, int64_t time)
+{
+    for (int r = 0; r < s->count; r++) {
+        if (!(mask & (1u << r))) continue;
+        s->resources[r].owner = NULL;
+        resource_trace(s,time,p,"UNRESERVE",s->resources[r].id);
+    }
+    p->reserved &= ~mask;
+    s->generation++;
+}
+
+static void enqueue(ResourceSystem *s, Process *p, int64_t time)
+{
+    if (!s->fifo || p->queued) return;
+    p->queued = 1;
+    p->wait_next = NULL;
+    if (s->wait_tail) s->wait_tail->wait_next = p;
+    else s->wait_head = p;
+    s->wait_tail = p;
+    resource_trace(s,time,p,"QUEUE", "-");
+}
+
 static int execute_actions(ResourceSystem *system, Process *patient, int64_t time)
 {
     checked(pthread_mutex_lock(&system->mutex));
+    int result = 0;
+    if (patient->recovery_bundle) {
+        int r = conflict(system,patient,patient->recovery_bundle);
+        if (r >= 0) {
+            result = blocked(system,patient,patient->recovery_bundle,r,time);
+            goto done;
+        }
+        reserve(system,patient,patient->recovery_bundle,time);
+        /* Restore logical ownership, not executed service or input action count.
+         * No work is replayed, so the original waiting-time identity still holds. */
+        patient->held = patient->recovery_held;
+        patient->using_bundle = 1;
+        patient->recovery_bundle = patient->recovery_held = 0;
+        patient->waiting_mask = 0;
+        resource_trace(system,time,patient,"RESTORE", "-");
+    }
     while (patient->action_next < patient->action_count) {
         ResourceAction *action = &patient->actions[patient->action_next];
-        if (action->offset != patient->service - patient->remaining)
-            break;
+        if (action->offset != patient->service-patient->remaining) break;
         unsigned bit = 1u << action->resource;
         SharedResource *resource = &system->resources[action->resource];
         if (action->acquire) {
-            if (patient->reserved == 0) {
-                for (int r = 0; r < system->count; r++) {
-                    if ((action->bundle & (1u << r)) != 0 &&
-                        system->resources[r].owner != NULL) {
-                        system->resources[r].wait_events++;
-                        patient->blocked_generation = system->generation;
-                        resource_trace(system, time, patient, "BLOCK",
-                                       system->resources[r].id);
-                        checked(pthread_mutex_unlock(&system->mutex));
-                        return 1;
-                    }
+            if (patient->held == 0 && patient->reserved == 0)
+                patient->episode_bundle = action->bundle;
+            if (patient->reserved == 0 || (system->recovery && !patient->using_bundle)) {
+                unsigned requested = system->recovery && !patient->using_bundle ? bit : patient->episode_bundle;
+                enqueue(system,patient,time);
+                int r = conflict(system,patient,requested);
+                if (r >= 0 || (system->fifo && system->wait_head != patient)) {
+                    result = blocked(system,patient,requested,r >= 0 ? r : action->resource,time);
+                    goto done;
                 }
-                patient->reserved = action->bundle;
-                for (int r = 0; r < system->count; r++) {
-                    if ((patient->reserved & (1u << r)) != 0) {
-                        system->resources[r].owner = patient;
-                        system->resources[r].max_holders = 1;
-                        resource_trace(system, time, patient, "RESERVE",
-                                       system->resources[r].id);
-                    }
+                reserve(system,patient,requested,time);
+                patient->using_bundle = !system->recovery;
+                if (system->fifo) {
+                    system->wait_head = patient->wait_next;
+                    if (!system->wait_head) system->wait_tail = NULL;
+                    patient->queued = 0;
+                    patient->wait_next = NULL;
+                    /* A new queue head may use a different, already free bundle. */
+                    system->generation++;
+                    resource_trace(system,time,patient,"QUEUE_GRANT", "-");
                 }
             }
-            if (resource->owner != patient || (patient->held & bit) != 0) {
+            if (resource->owner != patient || (patient->held & bit)) {
                 system->violations++;
-                checked(pthread_mutex_unlock(&system->mutex));
-                return -1;
+                result = -1;
+                goto done;
             }
             patient->held |= bit;
+            patient->waiting_mask = 0;
             resource->acquisitions++;
-            resource_trace(system, time, patient, "ACQUIRE", resource->id);
+            resource_trace(system,time,patient,"ACQUIRE",resource->id);
         } else {
-            if (resource->owner != patient || (patient->held & bit) == 0) {
+            if (resource->owner != patient || !(patient->held & bit)) {
                 system->violations++;
-                checked(pthread_mutex_unlock(&system->mutex));
-                return -1;
+                result = -1;
+                goto done;
             }
             patient->held &= ~bit;
-            resource_trace(system, time, patient, "RELEASE", resource->id);
+            resource_trace(system,time,patient,"RELEASE",resource->id);
+            if (!patient->using_bundle)
+                unreserve(system,patient,bit,time);
+            else if (patient->held == 0)
+                unreserve(system,patient,patient->reserved,time);
             if (patient->held == 0) {
-                for (int r = 0; r < system->count; r++) {
-                    if ((patient->reserved & (1u << r)) != 0) {
-                        system->resources[r].owner = NULL;
-                        resource_trace(system, time, patient, "UNRESERVE",
-                                       system->resources[r].id);
-                    }
-                }
-                patient->reserved = 0;
-                system->generation++;
+                patient->episode_bundle = 0;
+                patient->using_bundle = 0;
             }
         }
         patient->action_next++;
     }
+done:
     checked(pthread_mutex_unlock(&system->mutex));
+    return result;
+}
+
+/* DFS over actual pending requests and owners, not a precomputed demo cycle. */
+typedef struct {
+    ResourceSystem *system;
+    Process *patients;
+    int *color;
+    int *stack;
+    int depth;
+    Process *victim;
+} CycleSearch;
+
+static int find_cycle(CycleSearch *search, int index)
+{
+    Process *p = &search->patients[index];
+    search->color[index] = 1;
+    search->stack[search->depth++] = index;
+    for (int r = 0; r < search->system->count; r++) {
+        Process *owner = search->system->resources[r].owner;
+        if (!(p->waiting_mask & (1u << r)) || owner == NULL || owner == p ||
+            owner->state != BLOCKED_RESOURCE) continue;
+        int next = (int)(owner-search->patients);
+        if (search->color[next] == 1) {
+            int begin = 0;
+            while (search->stack[begin] != next) begin++;
+            search->victim = owner;
+            for (int i = begin; i < search->depth; i++) {
+                Process *candidate = &search->patients[search->stack[i]];
+                if (strcmp(candidate->id,search->victim->id) > 0)
+                    search->victim = candidate;
+            }
+            return 1;
+        }
+        if (!search->color[next] && find_cycle(search,next)) return 1;
+    }
+    search->depth--;
+    search->color[index] = 2;
     return 0;
+}
+
+int resources_recover_cycle(ResourceSystem *s, Process *patients, int count, int64_t time)
+{
+    if (!s->recovery) return 0;
+    int *color = calloc((size_t)count,sizeof(*color));
+    int *stack = calloc((size_t)count,sizeof(*stack));
+    if (color == NULL || stack == NULL) {
+        free(color); free(stack);
+        fprintf(stderr,"Out of memory during cycle detection\n");
+        return -1;
+    }
+    checked(pthread_mutex_lock(&s->mutex));
+    CycleSearch search = {s,patients,color,stack,0,NULL};
+    for (int i = 0; i < count && search.victim == NULL; i++)
+        if (patients[i].state == BLOCKED_RESOURCE && !color[i])
+            find_cycle(&search,i);
+    if (search.victim != NULL) {
+        Process *victim = search.victim;
+        s->detected_cycles++;
+        s->recoveries++;
+        resource_trace(s,time,victim,"CYCLE_VICTIM", "-");
+        victim->recovery_held = victim->held;
+        victim->recovery_bundle = victim->episode_bundle;
+        victim->held = 0;
+        unreserve(s,victim,victim->reserved,time);
+        victim->waiting_mask = victim->recovery_bundle;
+        resource_trace(s,time,victim,"ROLLBACK", "-");
+    }
+    checked(pthread_mutex_unlock(&s->mutex));
+    free(color); free(stack);
+    return search.victim != NULL;
 }
 
 static void *worker_main(void *argument)

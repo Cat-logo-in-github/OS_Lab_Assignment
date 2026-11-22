@@ -71,7 +71,8 @@ Read `CreatAndSchedule.c` in this order:
   tail reduce busy time relative to two doctors over the observation interval.
 - **Why is output sorting separate?** Required ID ordering should not alter
   scheduling decisions. Sorting happens only after all patients finish.
-- **What prevents starvation?** Nothing adds aging. Finite workloads terminate,
+- **What prevents starvation?** The original A1 interface has no aging. Optional integrated `--experimental --aging N`
+  promotes READY patients; see EXPERIMENTS.md. Finite workloads terminate,
   but an unending high-priority stream could starve a low-priority patient.
 - **Why these structures?** Arrays and scans are simple, deterministic, and
   sufficient for assignment-sized inputs; worst-case runtime is O(N^2).

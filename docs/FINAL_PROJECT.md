@@ -122,9 +122,10 @@ finish by virtual time 12; average resource wait is 3, total acquisitions per
 resource are 2, and successful checks report zero violations and zero deadlocks.
 Conservative reservation reduces concurrent use of assets and can increase
 waiting or lower throughput. It provides no FIFO resource fairness guarantee.
-Memory FIFO fairness is a separate, strictly enforced rule. No rollback-based
-normal recovery, stock management, GUI, or configurable-capacity extension is
-implemented.
+Memory FIFO fairness is a separate, strictly enforced default rule. Explicit
+experiments add cycle detection/recovery, FIFO resource reservations, memory
+capacity/compaction, aging, and a local dashboard; see
+[EXPERIMENTS.md](EXPERIMENTS.md). Stock management remains unimplemented.
 
 ## Machine-readable result
 

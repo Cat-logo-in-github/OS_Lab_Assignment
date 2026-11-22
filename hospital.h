@@ -27,7 +27,7 @@ typedef struct {
     unsigned bundle;
 } ResourceAction;
 
-typedef struct {
+typedef struct Process {
     char *id;
     int arrival;
     int priority;
@@ -55,6 +55,18 @@ typedef struct {
     unsigned long blocked_generation;
     unsigned held;
     unsigned reserved;
+    int memory_bypasses;
+    int64_t ready_since;
+    int64_t ready_credit;
+    uint64_t ready_ticket;
+    int effective_priority;
+    unsigned waiting_mask;
+    unsigned episode_bundle;
+    unsigned recovery_bundle;
+    unsigned recovery_held;
+    int using_bundle;
+    struct Process *wait_next;
+    int queued;
 } Process;
 
 typedef struct {
@@ -73,6 +85,8 @@ void free_processes(Process processes[], int n);
 int compare_id(const Process *a, const Process *b);
 int fcfs_better(const Process *a, const Process *b);
 int result_id_compare(const void *left, const void *right);
+Process *ready_remove(ReadySet *ready, int index);
+void start_process(Process *p, DoctorSlot doctors[DOCTORS], int doctor, int64_t time);
 void schedule(ReadySet *ready, DoctorSlot doctors[DOCTORS], Algorithm algorithm,
               int64_t time);
 int integrated_main(int argc, char *argv[]);

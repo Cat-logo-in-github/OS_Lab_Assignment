@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Hospital OS Lab</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div class="wordmark"><span class="brand-mark" aria-hidden="true">H</span><div><strong>Hospital OS Lab</strong><small>Process · Memory · Concurrency</small></div></div><span id="mode-label" class="pill">Standard baseline</span></header>
+<main>
+<aside aria-label="Simulation controls">
+<div class="section-heading"><h1>Run the model</h1><span class="eyebrow">Actual C backend</span></div>
+<label for="sample">Workload</label><select id="sample" aria-label="Example workload"></select>
+<div class="import-row"><label class="file-label" for="import">Import input file<input type="file" id="import" accept=".txt,.csv,text/plain"></label><button id="reset" class="quiet">Reset sample</button></div>
+<label for="workload">Standardized input</label><textarea id="workload" rows="10" spellcheck="false" aria-describedby="input-help"></textarea><small id="input-help">Seven-field A2 input; optional final resource/action sections.</small>
+<div class="two-columns"><div><label for="scheduler">Scheduler</label><select id="scheduler"><option>FCFS</option><option>PRIORITY</option><option>PRIORITY_PREEMPTIVE</option></select></div><div><label for="allocator">Allocator</label><select id="allocator"><option>FIRST_FIT</option><option>BEST_FIT</option><option>WORST_FIT</option><option value="NEXT_FIT" data-extra> NEXT_FIT</option><option value="RANDOM_FIT" data-extra> RANDOM_FIT</option></select></div></div>
+<label class="switch"><input type="checkbox" id="experimental"><span>Enable experimental policies</span></label>
+<fieldset id="experiments" disabled><legend>Explicitly outside graded defaults</legend>
+<div class="two-columns"><div><label for="capacity">Memory slots</label><input id="capacity" type="number" min="1" max="256" value="6"></div><div><label for="admission">Admission</label><select id="admission"><option value="fifo">Strict FIFO</option><option value="bypass">First fitting request</option><option value="priority">Fitting by priority</option></select></div></div>
+<label class="check"><input type="checkbox" id="compact">Compact fragmented free space</label>
+<div class="two-columns"><div><label for="aging">Aging interval · 0 = off</label><input id="aging" type="number" min="0" max="2147483647" value="0"></div><div><label for="max-bypass">Max overtakes · 0 = off</label><input id="max-bypass" type="number" min="0" max="2147483647" value="0"></div></div>
+<div class="two-columns"><div><label for="fairness">Resource reservations</label><select id="fairness"><option value="none">Race for available bundle</option><option value="fifo">FIFO reservation queue</option></select></div><div><label for="seed">Random Fit seed</label><input id="seed" type="number" min="1" max="2147483647" value="1"></div></div>
+<label class="check"><input type="checkbox" id="recovery">Detect cycles and recover</label><small>Recovery is an alternative per-resource experiment. Standard mode always uses bundle prevention.</small>
+</fieldset>
+<button id="run" class="primary">Run simulation</button><p id="status" role="status" aria-live="polite">Loading example workloads…</p><p id="error" role="alert" hidden></p>
+</aside>
+<section class="workspace" aria-label="Simulation results">
+<div class="intro"><div><span class="eyebrow">Integrated operating systems simulator</span><h2>See the policies change the outcome.</h2><p>Replay actual coordinator snapshots and real worker events. Virtual time is separate from wall-clock thread execution.</p></div><button id="download" class="quiet" disabled>Export results CSV</button></div>
+<div id="metrics" class="metrics" aria-live="polite"></div>
+<section class="timeline"><div class="section-heading"><h3>Execution timeline</h3><span id="frame-label">No run yet</span></div><div class="playback"><button id="previous" class="quiet" disabled aria-label="Previous step">Previous</button><button id="play" class="quiet" disabled>Play</button><input id="step" type="range" min="0" max="0" value="0" aria-label="Simulation step" disabled><button id="next" class="quiet" disabled aria-label="Next step">Next</button></div><div id="doctors" class="doctor-row"></div></section>
+<section><div class="section-heading"><h3>Contiguous memory</h3><span id="memory-label">Six baseline slots</span></div><div id="memory" class="memory" role="img" aria-label="Memory ownership by slot"></div><div id="memory-legend" class="legend"></div></section>
+<section><div class="section-heading"><h3>Wait-for & ownership graph</h3><span id="cycle-label" class="pill">No cycle</span></div><p class="caption">Red dashed: pending request. Solid: resource reserved by patient. Logical holdings appear in the patient table.</p><div id="graph" class="graph" role="img" aria-label="Patient resource requests and ownership"></div></section>
+<section><h3>Patient state at this step</h3><div class="table-wrap"><table><thead><tr><th>Patient</th><th>State</th><th>Priority → effective</th><th>Work left</th><th>Held</th><th>Reserved</th></tr></thead><tbody id="patients"></tbody></table></div></section>
+<section class="analysis"><div class="section-heading"><h3>Safety & experiment evidence</h3><button id="unsafe" class="quiet">Bounded unsafe demo</button></div><div id="evidence" class="evidence">Results and experiment counters will appear here.</div><pre id="unsafe-output" hidden></pre></section>
+<section><div class="section-heading"><h3>Actual worker events</h3><span class="caption">Independent of the frame slider</span></div><details><summary>Inspect acquisition, release, block, wake-up, and recovery events</summary><pre id="trace">Run a workload with resource actions.</pre></details></section>
+<section><div class="section-heading"><h3>Locking-strategy microbenchmark</h3><button id="benchmark" class="quiet">Measure this machine</button></div><p class="caption">Four real threads, verified counter totals, three repeats. This compares metadata lock granularity; it does not change the simulator’s proven bundle lock.</p><div id="benchmark-result" aria-live="polite"></div></section>
+</section>
+</main><footer>Local-only · No external uploads · All policy changes are opt-in · Default A1/A2/final contracts preserved</footer>
+</body></html>

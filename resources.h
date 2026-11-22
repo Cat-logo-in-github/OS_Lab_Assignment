@@ -19,6 +19,12 @@ typedef struct {
     int violations;
     FILE *trace;
     pthread_mutex_t mutex;
+    int fifo;
+    int recovery;
+    Process *wait_head;
+    Process *wait_tail;
+    int detected_cycles;
+    int recoveries;
 } ResourceSystem;
 
 typedef struct WorkerPool WorkerPool;
@@ -45,4 +51,6 @@ void workers_batch(WorkerPool *pool, Process **jobs, int count, int64_t time);
 void workers_stop(WorkerPool *pool);
 void resource_trace(ResourceSystem *system, int64_t time, const Process *patient,
                     const char *event, const char *resource);
+int resources_recover_cycle(ResourceSystem *system, Process *patients, int count,
+                            int64_t time);
 #endif

@@ -4,7 +4,7 @@
 CC = cc
 CFLAGS = -std=c11 -Wall -Wextra -Wpedantic -O2
 PYTHON = python3
-SOURCES = CreatAndSchedule.c memory.c input.c integrated.c resources.c
+SOURCES = CreatAndSchedule.c memory.c input.c integrated.c resources.c experiments.c
 HEADERS = hospital.h memory.h integrated.h resources.h
 
 .PHONY: all test test-ubsan compare clean

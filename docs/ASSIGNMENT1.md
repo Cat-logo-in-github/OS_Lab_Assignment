@@ -37,7 +37,7 @@ make hospital
 Without Make:
 
 ```sh
-cc -std=c11 -Wall -Wextra -Wpedantic -O2 CreatAndSchedule.c memory.c input.c integrated.c resources.c -pthread -o hospital
+cc -std=c11 -Wall -Wextra -Wpedantic -O2 CreatAndSchedule.c memory.c input.c integrated.c resources.c experiments.c -pthread -o hospital
 ```
 
 The interface is `./hospital INPUT_FILE ALGORITHM`. The first argument is the
@@ -241,7 +241,8 @@ multiple times, making its waiting time larger than its response time.
 Every patient eventually completes for the supported finite input files. In a
 hypothetical unending stream of higher-priority arrivals, priority policies can
 starve low-priority patients. Aging could mitigate that, but is optional and is
-not implemented because it would change the required scheduling semantics.
+available only in the integrated experimental mode because it changes required
+scheduling semantics; see [EXPERIMENTS.md](EXPERIMENTS.md).
 
 ## Tests and validation
 
@@ -280,8 +281,9 @@ run outside the workspace sandbox. The UBSan-only runtime completed normally.
 - Input integers are bounded by `INT_MAX`; allocations are limited by available
   memory. The array-based implementation is intended for assignment-sized data.
 - Native Windows builds need a POSIX environment such as WSL.
-- No GUI, Gantt chart, aging, context-switch overhead, or additional scheduling
-  policies are implemented. These are optional for A1.
+- The original A1 interface retains its required policies. The integrated
+  experimental mode adds aging and a graphical dashboard; see
+  [EXPERIMENTS.md](EXPERIMENTS.md). No context-switch cost is modeled.
 - The comparison helper and regression suite supplement the required simulator;
   neither is needed to run the compiled C program.
 - This is an educational scheduling model, not a clinical hospital system.

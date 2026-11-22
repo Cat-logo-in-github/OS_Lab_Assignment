@@ -53,10 +53,10 @@ priority number, then later arrival, then larger lexicographic ID. Free doctor
 slots are filled in ascending slot order before preempting anyone.
 
 All three contiguous allocators are selectable: FIRST_FIT, BEST_FIT, WORST_FIT.
-SPACE has exactly six slots; Hospital TABLE_REQ must be zero. Memory requests
+By default SPACE has exactly six slots; Hospital TABLE_REQ must be zero. Memory requests
 are admitted strictly by arrival time then ID: a blocked FIFO head cannot be
 bypassed. Memory remains allocated during ready waiting, preemption, and resource
-blocking; it is released only at completion. No compaction is performed.
+blocking; it is released only at completion. No compaction is performed in default mode.
 
 Patients follow NEW -> BLOCKED_MEMORY/READY -> RUNNING -> TERMINATED, with
 RUNNING -> READY on preemption and RUNNING -> BLOCKED_RESOURCE -> READY on an
@@ -70,9 +70,11 @@ receive simulated service at a time.
 | CreatAndSchedule.c | Original A1 parsing, scheduling, and output; existing selection helpers are reused by the integrated path. |
 | hospital.h | One patient record and shared interfaces; pointer-based queues avoid copies losing progress/ownership. |
 | input.c | Seven-field input, optional resource/action sections, validation, and acquisition-episode planning. Invalid or unbalanced actions fail before execution. |
-| memory.c / memory.h | Explicit six-slot occupancy map: contiguous holes, deterministic placement, natural coalescing, peak/fragmentation observations. |
+| memory.c / memory.h | Slot occupancy map (six by default): contiguous holes, deterministic placement, natural coalescing, peak/fragmentation observations. |
 | integrated.c / integrated.h | Single coordinator for virtual time, FIFO memory admission, states, doctors, waiting-time accounting, and reporting. |
-| resources.c / resources.h | Two actual POSIX workers, mutex-protected resource ownership, condition-variable job batches, atomic bundle prevention, and bounded unsafe demo. |
+| resources.c / resources.h | Two actual POSIX workers, mutex-protected ownership, condition-variable batches, bundle prevention, optional FIFO/recovery, and bounded unsafe demo. |
+| experiments.c | Opt-in priority aging, observational JSON event snapshots, and experimental statistics. |
+| tools/dashboard_server.py / dashboard/ | Loopback GUI that runs the C simulator and renders memory and resource wait-for graphs. |
 
 Comments beside the implementations explain why the structures, event ordering,
 blocking mechanism, and prevention policy were chosen and their trade-offs.
@@ -97,6 +99,7 @@ See the detailed reasoning in [design notes](docs/DESIGN_CHOICES.md).
 - [A1 input, output, metrics, and comparisons](docs/ASSIGNMENT1.md)
 - [A2 full contract and measured nine-way comparison](docs/ASSIGNMENT2.md)
 - [Final contract, synchronization, safety, and deadlock demonstrations](docs/FINAL_PROJECT.md)
+- [Optional experiments, CLI flags, local dashboard, and design tradeoffs](docs/EXPERIMENTS.md)
 - [Five-minute joint presentation and viva preparation](docs/JOINT_PRESENTATION.md)
 
 A2 process rows are `ID,ARRIVAL,PRIORITY,SERVICE,CATEGORY,SPACE_REQ,TABLE_REQ`,
@@ -110,8 +113,8 @@ priorities, service, arrivals, requests, offsets, and units are validated;
 integers are bounded by INT_MAX (2147483647 on the tested platform). IDs and
 categories use dynamic storage; timestamps use 64-bit integers. Blank lines at
 the end, CRLF, and a missing final newline are accepted. Quoted CSV is unsupported.
-There is no simulated I/O blocking, compaction, switching overhead, or time
-quantum for Hospital. No medicine or blood-stock extension is implemented.
+Default Hospital mode has no simulated I/O blocking, compaction, switching
+overhead, or time quantum. Explicit experiments add compaction and aging. No medicine or blood-stock extension is implemented.
 
 For each patient, waiting = completion - arrival - original service. It is split
 into memory wait, ready wait, and (in final mode) resource wait. Utilization uses
@@ -174,7 +177,15 @@ combined AddressSanitizer/UBSan target remains available as `make test-sanitize`
 on supported hosts. Finite input files terminate; unbounded workloads and strict
 resource-lock fairness are outside this implementation's guarantees. The array
 scheduler/arrival scans favor readability, with O(N^2) baseline work plus actions.
-No GUI or automatic deadlock-recovery policy is included.
+Optional experiments add memory capacity/compaction, Next/Random Fit, bounded
+admission bypass, aging, FIFO resource reservations, cycle recovery, a locking
+microbenchmark, and a local dashboard. Required defaults remain unchanged. See
+[EXPERIMENTS.md](docs/EXPERIMENTS.md) for commands, rationale, and limitations.
+
+The expanded suite adds 13 experimental cases and seven local dashboard/API
+cases, plus direct C Next Fit/compaction/capacity tests. Start the dashboard with
+`make dashboard` and open http://127.0.0.1:8765. Run `make benchmark` for the
+four-thread locking microbenchmark; it measures counters, not simulator throughput.
 
 ## Separate submissions
 

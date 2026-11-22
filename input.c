@@ -93,7 +93,8 @@ int load_workload(const char *filename, Workload *workload)
         if (!parse_integer(part[1], 0, &p->arrival) ||
             !parse_integer(part[2], 1, &p->priority) ||
             !parse_integer(part[3], 1, &p->service) ||
-            !parse_integer(part[5], 1, &p->space_req) || p->space_req > 6 ||
+            !parse_integer(part[5], 1, &p->space_req) ||
+            p->space_req > (workload->experiment.capacity ? workload->experiment.capacity : 6) ||
             !parse_integer(part[6], 0, &table) || table != 0)
             goto failure;
         for (int j = 0; j < i; j++) {
